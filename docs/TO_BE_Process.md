@@ -3,7 +3,7 @@
 
 **Version:** 1.0
 **Date:** March 2026
-**Author:** Arunachalam Thirumurthi (Operations Analyst)
+**Author:** Ajay Karthick
 
 ---
 

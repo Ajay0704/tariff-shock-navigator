@@ -30,7 +30,7 @@ GROUP BY chapter_clean, country_clean
 ORDER BY tariff_exposure_B DESC
 LIMIT 15;
 
--- Q3: Scenario comparison - baseline vs escalation vs relief
+-- Q3: Before and after - January 1, 2025 vs April 15, 2026
 SELECT
     scenario,
     scenario_label,
@@ -90,24 +90,24 @@ WHERE spike = true
 ORDER BY ABS(mom_change_pct) DESC
 LIMIT 20;
 
--- Q8: Escalation scenario - incremental exposure delta vs baseline
+-- Q8: Change in exposure, January 2025 to April 2026
 SELECT
     country_clean AS country,
-    ROUND(SUM(CASE WHEN scenario = 'escalation' THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3)
-        AS escalation_B,
-    ROUND(SUM(CASE WHEN scenario = 'baseline' THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3)
-        AS baseline_B,
+    ROUND(SUM(CASE WHEN scenario = 'apr2026' THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3)
+        AS apr2026_B,
+    ROUND(SUM(CASE WHEN scenario = 'jan2025' THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3)
+        AS jan2025_B,
     ROUND(
-        (SUM(CASE WHEN scenario = 'escalation' THEN adjusted_tariff_exposure_usd ELSE 0 END)
-        - SUM(CASE WHEN scenario = 'baseline' THEN adjusted_tariff_exposure_usd ELSE 0 END)) / 1e9, 3
+        (SUM(CASE WHEN scenario = 'apr2026' THEN adjusted_tariff_exposure_usd ELSE 0 END)
+        - SUM(CASE WHEN scenario = 'jan2025' THEN adjusted_tariff_exposure_usd ELSE 0 END)) / 1e9, 3
     ) AS incremental_exposure_B,
     ROUND(
-        (SUM(CASE WHEN scenario = 'escalation' THEN adjusted_tariff_exposure_usd ELSE 0 END)
-        - SUM(CASE WHEN scenario = 'baseline' THEN adjusted_tariff_exposure_usd ELSE 0 END))
-        / NULLIF(SUM(CASE WHEN scenario = 'baseline' THEN adjusted_tariff_exposure_usd ELSE 0 END), 0)
+        (SUM(CASE WHEN scenario = 'apr2026' THEN adjusted_tariff_exposure_usd ELSE 0 END)
+        - SUM(CASE WHEN scenario = 'jan2025' THEN adjusted_tariff_exposure_usd ELSE 0 END))
+        / NULLIF(SUM(CASE WHEN scenario = 'jan2025' THEN adjusted_tariff_exposure_usd ELSE 0 END), 0)
         * 100, 2
     ) AS pct_increase
 FROM read_csv_auto('data/processed/scenario_results.csv')
-WHERE scenario IN ('baseline', 'escalation')
+WHERE scenario IN ('jan2025', 'apr2026')
 GROUP BY country_clean
 ORDER BY incremental_exposure_B DESC;

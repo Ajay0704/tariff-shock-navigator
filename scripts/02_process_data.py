@@ -1,328 +1,291 @@
 """
 Script: 02_process_data.py
-Purpose: Process all raw data into risk scores, scenarios, monthly trends,
-         BLS trends, country summaries, and chapter summaries.
-Inputs:  data/raw/census_hs10_imports.csv
-         data/raw/census_monthly_hs4.csv
-         data/raw/bls_import_prices.csv
-         data/raw/federal_register_events.csv
-Outputs: data/processed/hs10_with_risk.csv          (42,327 rows)
-         data/processed/scenario_results.csv         (126,981 rows = 42,327 x 3)
-         data/processed/monthly_trends.csv
-         data/processed/bls_trends.csv
-         data/processed/country_summary.csv
-         data/processed/chapter_summary.csv
+Purpose: Give every 2023 import line the tariff rate that applied to it on April 15, 2026, built layer by
+         layer from the official tariff schedule, and compare it with the rate before the 2025 changes
+         (January 1, 2025). Also processes monthly imports and BLS import prices.
+Inputs:  data/raw/census_hs10_imports.csv        (2023 imports, HS10 x country, Census API)
+         data/raw/census_monthly_hs4.csv         (2023 monthly imports, HS4 x country)
+         data/raw/bls_import_prices.csv          (BLS import price indexes 2020-2025)
+         data/raw/hts/lists_rev5.json            (duty layers from HTS 2026 Rev 5 ch. 99, see 00_fetch_hts.py)
+         data/raw/hts/mfn_hs8.json               (MFN column 1 general rates per HS8)
+Outputs: data/processed/hs10_with_risk.csv       (42,327 rows, one per product line x country, with each layer)
+         data/processed/scenario_results.csv     (2 rows per line: jan2025, apr2026)
+         data/processed/monthly_trends.csv, bls_trends.csv, country_summary.csv, chapter_summary.csv
+
+Rate stack on April 15, 2026 (HTS 2026 Rev 5):
+  MFN column 1 general (ad valorem part)                      all countries; Mexico 0 (USMCA claimed)
+  + Section 301 (China): lists 1-3 +25%, list 4A +7.5%; the 2024 four-year-review rates replace the list rate
+  + Section 232: vehicles/parts/trucks/buses (notes 33, 38), else metals (note 16), wood (note 37)
+  + IEEPA fentanyl: China +10% (9903.01.24); Mexico +25% (9903.01.01) only on non-USMCA goods, so 0 here
+  + IEEPA reciprocal: China +10% (9903.01.25), Vietnam +20% (9903.02.69), India +25% (9903.02.26), Mexico 0;
+    not on note 2(v)(iii) exempt products, nor on goods paying section 232 metals/vehicles/trucks duties
+Before (January 1, 2025): MFN + Section 301 (incl. 2024 increases in force by then) + section 232 steel 25% and
+  aluminum 10% (Proclamations 9705 and 9704, 83 FR 11625 / 11619) for all but Mexico (Procs 9893/9894, 2019).
+Simplifications (stated in README): specific (per-kg) MFN duties counted as 0; every Mexican good assumed to
+  qualify for and claim USMCA (a lower bound for Mexico); vehicle/truck duties on full value (no U.S.-content deduction); metal derivatives assumed
+  to meet the 15% metal-weight threshold; product-specific 301 exclusions and semiconductor duties
+  (end-use based) not modelled; chapter 98/99 lines duty-free.
 """
 
-import pandas as pd
-import numpy as np
+import json
 import os
+import re
+
+import numpy as np
+import pandas as pd
 
 print("=" * 60)
 print("PHASE 2: DATA PROCESSING")
 print("=" * 60)
-print()
+
+H = json.load(open("data/raw/hts/lists_rev5.json"))
+M = json.load(open("data/raw/hts/mfn_hs8.json"))
+LAYERS = H["layers"]
+
+
+def prefix_set(key):
+    return set(LAYERS[key]["codes"])
+
+
+def hit(code, codes):
+    return any(code[:n] in codes for n in (4, 6, 8, 10))
+
 
 # ----------------------------------------------------------------
-# TARIFF RATES (from USTR published schedules)
+# STEP 1: MFN rates
 # ----------------------------------------------------------------
-tariff_rates = {
-    "China": {
-        "rate_map": {
-            "61": 37.0, "62": 37.0, "87": 27.5, "72": 25.0, "73": 25.0,
-            "84": 25.0, "85": 25.0, "88": 25.0, "90": 25.0, "94": 25.0,
-            "39": 25.0, "29": 25.0, "30": 25.0, "38": 25.0, "76": 25.0,
-        },
-        "default_rate": 25.0,
-        "risk_score": 9.2,
-        "risk_tier": "Critical",
-    },
-    "Vietnam": {
-        "rate_map": {},
-        "default_rate": 46.0,
-        "risk_score": 6.8,
-        "risk_tier": "High",
-    },
-    "India": {
-        "rate_map": {},
-        "default_rate": 26.0,
-        "risk_score": 4.5,
-        "risk_tier": "Medium",
-    },
-    "Mexico": {
-        "rate_map": {"72": 25.0, "73": 25.0, "76": 10.0},
-        "default_rate": 0.0,
-        "risk_score": 2.8,
-        "risk_tier": "Low",
-    },
-}
+def parse_mfn(text):
+    """(ad valorem %, kind). Specific per-unit duties have no ad valorem value here, so count as 0."""
+    t = (text or "").strip()
+    if not t:
+        return 0.0, "none"
+    if t.lower().startswith("free"):
+        return 0.0, "free"
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)%", t)
+    if m:
+        return float(m.group(1)), "ad_valorem"
+    pct = re.findall(r"(\d+(?:\.\d+)?)%", t)
+    return (float(pct[0]) if pct else 0.0), ("compound" if pct else "specific")
 
-# Scenario definitions
-scenarios = {
-    "baseline": {"label": "Baseline (Current Tariffs)", "multiplier": 1.0},
-    "escalation": {"label": "Escalation (+25% across all)", "multiplier": 1.25},
-    "relief": {"label": "Relief (-10% reduction)", "multiplier": 0.90},
-}
 
-# ----------------------------------------------------------------
-# STEP 1: Load HS10 data
-# ----------------------------------------------------------------
-print("--- STEP 1: Loading census_hs10_imports.csv ---")
 hs10 = pd.read_csv("data/raw/census_hs10_imports.csv", dtype={"I_COMMODITY": str})
-print(f"Loaded: {len(hs10):,} rows, {len(hs10.columns)} columns")
-print(f"Columns: {list(hs10.columns)}")
-print(f"Countries: {hs10['intended_country'].value_counts().to_dict()}")
-print()
-
-# ----------------------------------------------------------------
-# STEP 2: Assign tariff rates and compute risk
-# ----------------------------------------------------------------
-print("--- STEP 2: Assigning tariff rates + computing risk scores ---")
-
-def get_tariff_rate(country, chapter):
-    """Return applicable tariff rate for a country/chapter pair."""
-    if country not in tariff_rates:
-        return 0.0
-    info = tariff_rates[country]
-    ch = str(chapter).zfill(2)
-    return info["rate_map"].get(ch, info["default_rate"])
-
-def get_risk_score(country):
-    return tariff_rates.get(country, {}).get("risk_score", 0.0)
-
-def get_risk_tier(country):
-    return tariff_rates.get(country, {}).get("risk_tier", "Unknown")
-
-# Normalize column names
 hs10["country_clean"] = hs10["intended_country"].str.strip()
-hs10["chapter_clean"] = hs10["hs_chapter"].astype(str).str.strip().str.zfill(2)
-
-# Apply tariff rate
-hs10["tariff_rate_pct"] = hs10.apply(
-    lambda r: get_tariff_rate(r["country_clean"], r["chapter_clean"]), axis=1
-)
-
-# Risk scores
-hs10["risk_score"] = hs10["country_clean"].apply(get_risk_score)
-hs10["risk_tier"] = hs10["country_clean"].apply(get_risk_tier)
-
-# Import value as float
+hs10["chapter_clean"] = hs10["I_COMMODITY"].str[:2]
 hs10["import_value_usd"] = pd.to_numeric(hs10["GEN_VAL_YR"], errors="coerce").fillna(0.0)
-
-# Tariff exposure = import_value * tariff_rate
-hs10["tariff_exposure_usd"] = (hs10["import_value_usd"] * hs10["tariff_rate_pct"] / 100.0).round(2)
-
-# Composite risk index (0-10 scale): blend country risk + tariff rate weight
-hs10["composite_risk"] = (
-    hs10["risk_score"] * 0.6
-    + (hs10["tariff_rate_pct"] / 50.0) * 10.0 * 0.4
-).round(3)
-
-print(f"Tariff rate distribution:")
-print(hs10["tariff_rate_pct"].value_counts().head(10).to_string())
-print()
-print(f"Risk tier distribution:")
-print(hs10["risk_tier"].value_counts().to_string())
-print()
-print(f"Total tariff exposure: ${hs10['tariff_exposure_usd'].sum()/1e9:.2f}B")
-print()
-
-# Save hs10_with_risk.csv
-out1 = "data/processed/hs10_with_risk.csv"
-hs10.to_csv(out1, index=False)
-print(f"Saved {out1}: {len(hs10):,} rows")
-print()
+hs10["hs8"] = hs10["I_COMMODITY"].str[:8]
+mfn = hs10["hs8"].map(lambda c: parse_mfn(M["general"].get(c)))
+hs10["mfn_pct"] = [m[0] for m in mfn]
+hs10["mfn_kind"] = [m[1] for m in mfn]
+# Assumption: every Mexican good qualifies for and claims USMCA. Census data has no claim flag, so this is the
+# lower bound for Mexico (non-qualifying goods would pay MFN plus the 25% fentanyl duty).
+hs10["usmca_rate"] = hs10["country_clean"] == "Mexico"
+hs10.loc[hs10["usmca_rate"], "mfn_pct"] = 0.0
+print(f"Loaded {len(hs10):,} lines; MFN kinds: {hs10['mfn_kind'].value_counts().to_dict()}")
 
 # ----------------------------------------------------------------
-# STEP 3: Scenario simulation (3 scenarios x 42,327 rows = 126,981)
+# STEP 2: classify each line against the chapter 99 lists
 # ----------------------------------------------------------------
-print("--- STEP 3: Scenario simulation (3 scenarios x 42,327 rows) ---")
+S301 = [("s301_list1", 25), ("s301_list2", 25), ("s301_list3", 25), ("s301_list3b", 25), ("s301_list4a", 7.5)]
+S301_4YR = {"s301_4yr_b": (25, "2024-09-27"), "s301_4yr_c": (50, "2024-09-27"), "s301_4yr_d": (100, "2024-09-27"),
+            "s301_4yr_f": (50, "2025-01-01"), "s301_4yr_g": (25, "2026-01-01"), "s301_4yr_h": (50, "2026-01-01"),
+            "s301_4yr_i": (100, "2026-01-01"), "s301_4yr_j": (25, "2025-01-01")}
+sets = {k: prefix_set(k) for k in LAYERS}
 
-scenario_rows = []
-for sc_key, sc_info in scenarios.items():
-    sc_df = hs10.copy()
-    sc_df["scenario"] = sc_key
-    sc_df["scenario_label"] = sc_info["label"]
-    adjusted_rate = (sc_df["tariff_rate_pct"] * sc_info["multiplier"]).clip(upper=100.0)
-    sc_df["adjusted_tariff_rate_pct"] = adjusted_rate.round(4)
-    sc_df["adjusted_tariff_exposure_usd"] = (
-        sc_df["import_value_usd"] * sc_df["adjusted_tariff_rate_pct"] / 100.0
-    ).round(2)
-    # Margin impact estimate: 35% of tariff cost is absorbed as margin compression
-    sc_df["margin_impact_pct"] = (
-        (sc_df["adjusted_tariff_exposure_usd"] / sc_df["import_value_usd"].replace(0, np.nan))
-        * 0.35 * 100
-    ).round(4).fillna(0.0)
-    scenario_rows.append(sc_df)
-    total_exp = sc_df["adjusted_tariff_exposure_usd"].sum()
-    print(f"  Scenario '{sc_key}': {len(sc_df):,} rows, total exposure ${total_exp/1e9:.2f}B")
 
-scenarios_df = pd.concat(scenario_rows, ignore_index=True)
-print(f"\nTotal scenario rows: {len(scenarios_df):,}")
+def vehicle_scope(code):
+    """Note 33(g)/(h): the parts duty applies only to parts of passenger vehicles and light trucks. Broad 4/6-digit
+    entries outside chapter 87 are counted only when their HTS text names vehicles."""
+    for n in (8, 10):
+        if code[:n] in sets["a232_parts"]:
+            return True
+    for n in (4, 6):
+        if code[:n] in sets["a232_parts"]:
+            if code[:2] == "87":
+                return True
+            d = (M["desc"].get(code[:n], "") + " " + M["desc"].get(code[:4], "")).lower()
+            return "vehicle" in d
+    return False
 
-out2 = "data/processed/scenario_results.csv"
-scenarios_df.to_csv(out2, index=False)
-print(f"Saved {out2}: {len(scenarios_df):,} rows")
-print()
+
+def classify(code):
+    s301 = max([r for k, r in S301 if hit(code, sets[k])], default=0.0)
+    four = [(r, d) for k, (r, d) in S301_4YR.items() if hit(code, sets[k])]
+    s301_apr = max([s301] + [r for r, d in four])
+    s301_jan = max([s301] + [r for r, d in four if d <= "2025-01-01"])
+    if hit(code, sets["a232_vehicles"]):
+        k232 = ("vehicles", 25.0)
+    elif hit(code, sets["t232_trucks"]):
+        k232 = ("trucks", 25.0)
+    elif hit(code, sets["t232_buses"]):
+        k232 = ("buses", 10.0)
+    elif hit(code, sets["t232_parts"]):
+        k232 = ("truck_parts", 25.0)
+    elif vehicle_scope(code):
+        k232 = ("auto_parts", 25.0)
+    elif any(hit(code, sets[f"m232_c_{x}"]) for x in ("i", "ii", "iii", "iv", "v")):
+        k232 = ("metals_50", 50.0)
+    elif any(hit(code, sets[f"m232_c_{x}"]) for x in ("vi", "vii", "viii")):
+        k232 = ("metals_25", 25.0)
+    elif any(hit(code, sets[f"m232_c_{x}"]) for x in ("ix", "x")):
+        k232 = ("metals_floor15", 15.0)
+    elif hit(code, sets["w232_lumber"]):
+        k232 = ("lumber", 10.0)
+    elif hit(code, sets["w232_furniture"]) or hit(code, sets["w232_cabinets"]):
+        k232 = ("furniture", 25.0)
+    else:
+        k232 = ("none", 0.0)
+    steel18 = hit(code, sets["m232_c_iii"])
+    alu18 = hit(code, sets["m232_c_i"])
+    exempt = hit(code, sets["recip_exempt_a"]) or hit(code, sets["recip_exempt_b"])
+    return s301_jan, s301_apr, k232[0], k232[1], steel18, alu18, exempt
+
+
+codes = hs10["I_COMMODITY"].unique()
+cls = pd.DataFrame([classify(c) for c in codes], index=codes,
+                   columns=["s301_jan", "s301_apr", "s232_type", "s232_rate", "steel_2018", "alu_2018", "recip_exempt"])
+hs10 = hs10.join(cls, on="I_COMMODITY")
 
 # ----------------------------------------------------------------
-# STEP 4: Monthly trends from census_monthly_hs4.csv
+# STEP 3: stack the layers
 # ----------------------------------------------------------------
-print("--- STEP 4: Monthly trends aggregation ---")
+cty = hs10["country_clean"]
+china, mexico = cty == "China", cty == "Mexico"
+vehicle_types = hs10["s232_type"].isin(["vehicles", "trucks", "buses", "truck_parts", "auto_parts"])
+metal_types = hs10["s232_type"].str.startswith("metals")
+
+hs10["s301_pct"] = np.where(china, hs10["s301_apr"], 0.0)
+s232 = hs10["s232_rate"].copy()
+s232[hs10["s232_type"] == "metals_floor15"] = (15.0 - hs10["mfn_pct"]).clip(lower=0)  # total raised to 15%
+# USMCA-qualifying auto parts and truck parts pay no 232 duty (notes 33(h)(i), 38(k)); USMCA lines assumed qualifying
+usmca_parts = hs10["usmca_rate"] & hs10["s232_type"].isin(["auto_parts", "truck_parts"])
+s232[usmca_parts] = 0.0
+hs10["s232_pct"] = s232
+hs10["fentanyl_pct"] = np.select([china, mexico & ~hs10["usmca_rate"] & ~vehicle_types], [10.0, 25.0], 0.0)
+recip_rate = cty.map({"China": 10.0, "Vietnam": 20.0, "India": 25.0, "Mexico": 0.0}).fillna(0.0)
+recip_off = hs10["recip_exempt"] | vehicle_types | metal_types
+hs10["reciprocal_pct"] = np.where(recip_off, 0.0, recip_rate)
+hs10.loc[hs10["chapter_clean"].isin(["98", "99"]), ["mfn_pct", "s301_pct", "s232_pct", "fentanyl_pct",
+                                                    "reciprocal_pct"]] = 0.0
+hs10["tariff_rate_pct"] = hs10[["mfn_pct", "s301_pct", "s232_pct", "fentanyl_pct", "reciprocal_pct"]].sum(axis=1)
+
+# January 1, 2025: MFN + section 301 in force then + 2018 steel/aluminum duties (not Mexico)
+jan232 = np.select([hs10["steel_2018"] & ~mexico, hs10["alu_2018"] & ~mexico], [25.0, 10.0], 0.0)
+hs10["rate_jan2025_pct"] = hs10["mfn_pct"] + np.where(china, hs10["s301_jan"], 0.0) + jan232
+hs10.loc[hs10["chapter_clean"].isin(["98", "99"]), "rate_jan2025_pct"] = 0.0
+
+hs10["tariff_exposure_usd"] = (hs10["import_value_usd"] * hs10["tariff_rate_pct"] / 100).round(2)
+hs10["exposure_jan2025_usd"] = (hs10["import_value_usd"] * hs10["rate_jan2025_pct"] / 100).round(2)
+
+# ----------------------------------------------------------------
+# STEP 4: risk score, from the data (design choice: equal weight on level and on change)
+#   level  = April 2026 rate, capped at 50%      -> 0-5 points
+#   change = rise since January 2025, capped at 50 percentage points -> 0-5 points
+# ----------------------------------------------------------------
+level = (hs10["tariff_rate_pct"] / 50).clip(upper=1) * 5
+change = ((hs10["tariff_rate_pct"] - hs10["rate_jan2025_pct"]).clip(lower=0) / 50).clip(upper=1) * 5
+hs10["composite_risk"] = (level + change).round(3)
+TIERS = [(7.5, "Critical"), (5.0, "High"), (2.5, "Medium"), (0.0, "Low")]
+
+
+def tier(score):
+    return next(name for cut, name in TIERS if score >= cut)
+
+
+wscore = hs10.groupby("country_clean").apply(
+    lambda d: np.average(d["composite_risk"], weights=d["import_value_usd"]), include_groups=False)
+hs10["risk_score"] = hs10["country_clean"].map(wscore).round(2)
+hs10["risk_tier"] = hs10["risk_score"].map(tier)
+hs10["line_risk_tier"] = hs10["composite_risk"].map(tier)
+
+print(f"Total exposure Apr 2026: ${hs10['tariff_exposure_usd'].sum()/1e9:.2f}B   "
+      f"Jan 2025: ${hs10['exposure_jan2025_usd'].sum()/1e9:.2f}B")
+keep = ["I_COMMODITY", "I_COMMODITY_LDESC", "CTY_NAME", "intended_country", "country_clean", "chapter_clean", "hs8",
+        "import_value_usd", "mfn_pct", "mfn_kind", "usmca_rate", "s301_pct", "s232_type", "s232_pct", "fentanyl_pct",
+        "reciprocal_pct", "recip_exempt", "tariff_rate_pct", "tariff_exposure_usd", "rate_jan2025_pct",
+        "exposure_jan2025_usd", "composite_risk", "line_risk_tier", "risk_score", "risk_tier"]
+os.makedirs("data/processed", exist_ok=True)
+hs10[keep].to_csv("data/processed/hs10_with_risk.csv", index=False)
+print(f"Saved data/processed/hs10_with_risk.csv: {len(hs10):,} rows")
+
+# ----------------------------------------------------------------
+# STEP 5: before/after "scenarios" (both are real, dated rate regimes)
+# ----------------------------------------------------------------
+sc = []
+for key, label, rate, exp in [("jan2025", "January 1, 2025 (before the 2025 changes)", "rate_jan2025_pct",
+                               "exposure_jan2025_usd"),
+                              ("apr2026", "April 15, 2026 (HTS 2026 Rev 5)", "tariff_rate_pct", "tariff_exposure_usd")]:
+    d = hs10[["I_COMMODITY", "country_clean", "chapter_clean", "import_value_usd"]].copy()
+    d["scenario"], d["scenario_label"] = key, label
+    d["adjusted_tariff_rate_pct"], d["adjusted_tariff_exposure_usd"] = hs10[rate], hs10[exp]
+    sc.append(d)
+pd.concat(sc).to_csv("data/processed/scenario_results.csv", index=False)
+print("Saved data/processed/scenario_results.csv")
+
+# ----------------------------------------------------------------
+# STEP 6: monthly imports
+# ----------------------------------------------------------------
 monthly = pd.read_csv("data/raw/census_monthly_hs4.csv", dtype={"I_COMMODITY": str})
-print(f"Loaded monthly: {len(monthly):,} rows")
-
 monthly["import_value_usd"] = pd.to_numeric(monthly["GEN_VAL_MO"], errors="coerce").fillna(0.0)
-monthly["month_num"] = pd.to_numeric(monthly["month"], errors="coerce").fillna(0).astype(int)
-monthly["year_num"] = pd.to_numeric(monthly["year"], errors="coerce").fillna(2023).astype(int)
-
-# Aggregate by year, month, country
-monthly_agg = (
-    monthly
-    .groupby(["year_num", "month_num", "intended_country"], as_index=False)
-    .agg(
-        total_import_value=("import_value_usd", "sum"),
-        record_count=("I_COMMODITY", "count"),
-    )
-)
-monthly_agg["year_month"] = (
-    monthly_agg["year_num"].astype(str).str.zfill(4)
-    + "-"
-    + monthly_agg["month_num"].astype(str).str.zfill(2)
-)
-monthly_agg = monthly_agg.sort_values(["year_num", "month_num", "intended_country"]).reset_index(drop=True)
-
-print(f"Monthly aggregated: {len(monthly_agg):,} rows")
-print(f"Year/month range: {monthly_agg['year_month'].min()} to {monthly_agg['year_month'].max()}")
-print(f"Countries: {monthly_agg['intended_country'].unique().tolist()}")
-print()
-print("Monthly totals by country (all months sum):")
-print(monthly_agg.groupby("intended_country")["total_import_value"].sum().apply(lambda x: f"${x/1e9:.2f}B").to_string())
-print()
-
-out3 = "data/processed/monthly_trends.csv"
-monthly_agg.to_csv(out3, index=False)
-print(f"Saved {out3}: {len(monthly_agg):,} rows")
-print()
+monthly_agg = (monthly.groupby(["year", "month", "intended_country"], as_index=False)
+               .agg(total_import_value=("import_value_usd", "sum"), record_count=("I_COMMODITY", "count")))
+monthly_agg["year_month"] = monthly_agg["year"].astype(str) + "-" + monthly_agg["month"].astype(int).astype(str).str.zfill(2)
+monthly_agg["year_num"], monthly_agg["month_num"] = monthly_agg["year"].astype(int), monthly_agg["month"].astype(int)
+monthly_agg.sort_values(["year_month", "intended_country"]).to_csv("data/processed/monthly_trends.csv", index=False)
+print("Saved data/processed/monthly_trends.csv")
 
 # ----------------------------------------------------------------
-# STEP 5: BLS import price trends
+# STEP 7: BLS import prices. BLS returns months newest-first with period codes M01-M12 (M13 = annual average).
+# The month number must come from the period code, not the month name.
 # ----------------------------------------------------------------
-print("--- STEP 5: BLS import price trends ---")
 bls = pd.read_csv("data/raw/bls_import_prices.csv")
-print(f"Loaded BLS: {len(bls):,} rows")
-print(f"Columns: {list(bls.columns)}")
-
+bls = bls[bls["period"].str.match(r"M(0[1-9]|1[0-2])$")].copy()
+bls["month_num"] = bls["period"].str[1:].astype(int)
+bls["year_num"] = bls["year"].astype(int)
 bls["value"] = pd.to_numeric(bls["value"], errors="coerce")
-bls["month_num"] = pd.to_numeric(bls["month"], errors="coerce").fillna(0).astype(int)
-bls["year_num"] = pd.to_numeric(bls["year"], errors="coerce").fillna(0).astype(int)
-
-# Sort and compute MoM change per series
 bls = bls.sort_values(["series_id", "year_num", "month_num"]).reset_index(drop=True)
+bls["date"] = pd.to_datetime(dict(year=bls["year_num"], month=bls["month_num"], day=1))
 bls["prev_value"] = bls.groupby("series_id")["value"].shift(1)
-bls["mom_change_pct"] = ((bls["value"] - bls["prev_value"]) / bls["prev_value"] * 100).round(4)
+bls["prev_date"] = bls.groupby("series_id")["date"].shift(1)
+gap = (bls["date"].dt.year - bls["prev_date"].dt.year) * 12 + bls["date"].dt.month - bls["prev_date"].dt.month
+bls["mom_change_pct"] = np.where(gap == 1, (bls["value"] / bls["prev_value"] - 1) * 100, np.nan).round(4)
 bls["spike"] = bls["mom_change_pct"].abs() > 0.5
-
-# YoY change
 bls["prev_year_value"] = bls.groupby(["series_id", "month_num"])["value"].shift(1)
-bls["yoy_change_pct"] = ((bls["value"] - bls["prev_year_value"]) / bls["prev_year_value"] * 100).round(4)
-
-bls["year_month"] = (
-    bls["year_num"].astype(str).str.zfill(4)
-    + "-"
-    + bls["month_num"].astype(str).str.zfill(2)
-)
-
-print(f"\nBLS series IDs: {bls['series_id'].unique().tolist()}")
-print(f"Date range: {bls['year_month'].min()} to {bls['year_month'].max()}")
-print(f"Spike count (MoM > 0.5%): {bls['spike'].sum()}")
-print()
-print("Latest values by series:")
-latest = bls.groupby("series_id").last()[["year_month", "value", "mom_change_pct"]].reset_index()
-print(latest.to_string(index=False))
-print()
-
-out4 = "data/processed/bls_trends.csv"
-bls.to_csv(out4, index=False)
-print(f"Saved {out4}: {len(bls):,} rows")
-print()
+bls["yoy_change_pct"] = ((bls["value"] / bls["prev_year_value"] - 1) * 100).round(4)
+bls["year_month"] = bls["date"].dt.strftime("%Y-%m")
+bls.drop(columns=["prev_date"]).to_csv("data/processed/bls_trends.csv", index=False)
+missing = 12 * 6 - bls.groupby("series_id").size()
+print(f"Saved data/processed/bls_trends.csv: {len(bls)} rows, {int(bls['spike'].sum())} spikes "
+      f"(|MoM| > 0.5%); months missing per series: {missing.to_dict()}")
 
 # ----------------------------------------------------------------
-# STEP 6: Country summary
+# STEP 8: country and chapter summaries
 # ----------------------------------------------------------------
-print("--- STEP 6: Country summary ---")
-country_summary = (
-    hs10.groupby("country_clean", as_index=False)
-    .agg(
-        total_import_value_usd=("import_value_usd", "sum"),
-        total_tariff_exposure_usd=("tariff_exposure_usd", "sum"),
-        product_count=("I_COMMODITY", "nunique"),
-        avg_tariff_rate_pct=("tariff_rate_pct", "mean"),
-        risk_score=("risk_score", "first"),
-        risk_tier=("risk_tier", "first"),
-    )
-)
-country_summary["effective_tariff_rate_pct"] = (
-    country_summary["total_tariff_exposure_usd"] / country_summary["total_import_value_usd"] * 100
-).round(4)
-country_summary = country_summary.sort_values("total_import_value_usd", ascending=False)
-country_summary["import_value_B"] = (country_summary["total_import_value_usd"] / 1e9).round(3)
-country_summary["tariff_exposure_B"] = (country_summary["total_tariff_exposure_usd"] / 1e9).round(3)
+cs = (hs10.groupby("country_clean", as_index=False)
+      .agg(total_import_value_usd=("import_value_usd", "sum"), total_tariff_exposure_usd=("tariff_exposure_usd", "sum"),
+           exposure_jan2025_usd=("exposure_jan2025_usd", "sum"), product_count=("I_COMMODITY", "nunique"),
+           risk_score=("risk_score", "first"), risk_tier=("risk_tier", "first")))
+cs["effective_tariff_rate_pct"] = (cs["total_tariff_exposure_usd"] / cs["total_import_value_usd"] * 100).round(2)
+cs["effective_rate_jan2025_pct"] = (cs["exposure_jan2025_usd"] / cs["total_import_value_usd"] * 100).round(2)
+cs["import_value_B"] = (cs["total_import_value_usd"] / 1e9).round(3)
+cs["tariff_exposure_B"] = (cs["total_tariff_exposure_usd"] / 1e9).round(3)
+cs["exposure_jan2025_B"] = (cs["exposure_jan2025_usd"] / 1e9).round(3)
+for layer in ["mfn_pct", "s301_pct", "s232_pct", "fentanyl_pct", "reciprocal_pct"]:
+    cs[layer.replace("_pct", "_B")] = cs["country_clean"].map(
+        hs10.assign(x=hs10["import_value_usd"] * hs10[layer] / 100).groupby("country_clean")["x"].sum() / 1e9).round(3)
+cs = cs.sort_values("total_import_value_usd", ascending=False)
+cs.to_csv("data/processed/country_summary.csv", index=False)
+print(cs[["country_clean", "import_value_B", "exposure_jan2025_B", "tariff_exposure_B", "effective_tariff_rate_pct",
+          "risk_score", "risk_tier"]].to_string(index=False))
 
-print(country_summary.to_string(index=False))
-print()
-
-out5 = "data/processed/country_summary.csv"
-country_summary.to_csv(out5, index=False)
-print(f"Saved {out5}: {len(country_summary):,} rows")
-print()
-
-# ----------------------------------------------------------------
-# STEP 7: Chapter summary (top HS chapters by exposure)
-# ----------------------------------------------------------------
-print("--- STEP 7: Chapter summary ---")
-chapter_summary = (
-    hs10.groupby(["chapter_clean", "country_clean"], as_index=False)
-    .agg(
-        total_import_value_usd=("import_value_usd", "sum"),
-        total_tariff_exposure_usd=("tariff_exposure_usd", "sum"),
-        product_count=("I_COMMODITY", "nunique"),
-        avg_tariff_rate_pct=("tariff_rate_pct", "mean"),
-    )
-)
-chapter_summary["import_value_B"] = (chapter_summary["total_import_value_usd"] / 1e9).round(4)
-chapter_summary["tariff_exposure_B"] = (chapter_summary["total_tariff_exposure_usd"] / 1e9).round(4)
-chapter_summary = chapter_summary.sort_values("total_tariff_exposure_usd", ascending=False).reset_index(drop=True)
-
-print(f"Total chapter-country combinations: {len(chapter_summary):,}")
-print()
-print("Top 20 chapters by tariff exposure:")
-print(chapter_summary.head(20).to_string(index=False))
-print()
-
-out6 = "data/processed/chapter_summary.csv"
-chapter_summary.to_csv(out6, index=False)
-print(f"Saved {out6}: {len(chapter_summary):,} rows")
-print()
-
-# ----------------------------------------------------------------
-# FINAL SUMMARY
-# ----------------------------------------------------------------
-print("=" * 60)
-print("PHASE 2 COMPLETE - ALL OUTPUT FILES")
-print("=" * 60)
-for f in [out1, out2, out3, out4, out5, out6]:
-    sz = os.path.getsize(f)
-    rows_count = sum(1 for _ in open(f)) - 1
-    print(f"  {f}: {rows_count:,} rows, {sz:,} bytes")
-
-print()
-print("Key metrics:")
-print(f"  Total HS10 products processed:    {len(hs10):,}")
-print(f"  Total scenario rows generated:    {len(scenarios_df):,}")
-print(f"  Total import value (4 countries): ${hs10['import_value_usd'].sum()/1e9:.2f}B")
-print(f"  Total tariff exposure:            ${hs10['tariff_exposure_usd'].sum()/1e9:.2f}B")
-print(f"  Unique HS10 product codes:        {hs10['I_COMMODITY'].nunique():,}")
-print(f"  Unique HS chapters:               {hs10['chapter_clean'].nunique():,}")
-print()
-print("=== DONE ===")
+ch = (hs10.groupby(["chapter_clean", "country_clean"], as_index=False)
+      .agg(total_import_value_usd=("import_value_usd", "sum"), total_tariff_exposure_usd=("tariff_exposure_usd", "sum"),
+           exposure_jan2025_usd=("exposure_jan2025_usd", "sum"), product_count=("I_COMMODITY", "nunique")))
+ch["avg_tariff_rate_pct"] = (ch["total_tariff_exposure_usd"] / ch["total_import_value_usd"] * 100).round(2)
+ch["import_value_B"] = (ch["total_import_value_usd"] / 1e9).round(4)
+ch["tariff_exposure_B"] = (ch["total_tariff_exposure_usd"] / 1e9).round(4)
+ch = ch.sort_values("total_tariff_exposure_usd", ascending=False).reset_index(drop=True)
+ch.to_csv("data/processed/chapter_summary.csv", index=False)
+print("\nTop 5 chapter-country pairs by April 2026 exposure:")
+print(ch.head(5)[["chapter_clean", "country_clean", "import_value_B", "tariff_exposure_B", "avg_tariff_rate_pct"]]
+      .to_string(index=False))
+print("\n=== DONE ===")

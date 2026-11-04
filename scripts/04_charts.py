@@ -4,7 +4,7 @@ Purpose: Generate 6 publication-quality PNG charts from real Census + BLS data.
 Charts:
   1. chart_01_tariff_exposure_heatmap.png    - Chapter x Country tariff exposure heatmap
   2. chart_02_country_exposure_bar.png       - Country total exposure bar chart
-  3. chart_03_scenario_comparison.png        - Scenario exposure comparison (grouped bar)
+  3. chart_03_scenario_comparison.png        - Exposure before (Jan 2025) vs April 2026 (grouped bar)
   4. chart_04_monthly_trends.png             - Monthly import trend lines (4 countries)
   5. chart_05_bls_price_index.png            - BLS import price index over time
   6. chart_06_risk_quadrant.png              - Risk quadrant: import value vs tariff rate
@@ -149,7 +149,7 @@ for i, (_, row) in enumerate(cs.iterrows()):
         va="center", ha="right", color=GRAY, fontsize=9,
     )
 
-ax.set_title("Total Tariff Exposure by Country (2023, $B)", color=WHITE)
+ax.set_title("April 2026 Tariff Exposure on 2023 Imports by Country ($B)", color=WHITE)
 ax.set_xlabel("Tariff Exposure ($B)", color=WHITE)
 ax.set_xlim(-30, cs["tariff_exposure_B"].max() * 1.2)
 ax.axvline(0, color="#30363d", linewidth=1)
@@ -185,23 +185,23 @@ sc_raw = pd.read_csv("outputs/q3_scenario_comparison.csv")
 pivot_sc = sc_raw.pivot_table(
     index="country", columns="scenario", values="total_exposure_B", aggfunc="sum"
 )
-pivot_sc = pivot_sc[["baseline", "escalation", "relief"]]  # order columns
+pivot_sc = pivot_sc[["jan2025", "apr2026"]]  # order columns
 pivot_sc = pivot_sc.reindex(["China", "Vietnam", "India", "Mexico"])
 
 x = np.arange(len(pivot_sc))
-width = 0.25
+width = 0.36
 
 fig, ax = plt.subplots(figsize=(12, 6))
 fig.patch.set_facecolor(DARK_BG)
 ax.set_facecolor(NAVY)
 
-sc_colors = {"baseline": AMBER, "escalation": RED, "relief": GREEN}
-sc_labels = {"baseline": "Baseline", "escalation": "Escalation (+25%)", "relief": "Relief (-10%)"}
+sc_colors = {"jan2025": GRAY, "apr2026": RED}
+sc_labels = {"jan2025": "January 1, 2025", "apr2026": "April 15, 2026"}
 
 bars_list = []
 for i, (sc_key, sc_col) in enumerate(pivot_sc.items()):
     bars = ax.bar(
-        x + (i - 1) * width,
+        x + (i - 0.5) * width,
         sc_col.values,
         width,
         label=sc_labels[sc_key],
@@ -218,7 +218,7 @@ for i, (sc_key, sc_col) in enumerate(pivot_sc.items()):
             ha="center", va="bottom", color=WHITE, fontsize=8.5,
         )
 
-ax.set_title("Tariff Exposure: Scenario Comparison by Country ($B)", color=WHITE)
+ax.set_title("Tariff Exposure on 2023 Imports: Before the 2025 Changes vs April 2026 ($B)\nRates: HTS 2026 Rev 5 (Apr 2026); Jan 2025 = MFN + Section 301 + 2018 Section 232", color=WHITE)
 ax.set_xlabel("Country", color=WHITE)
 ax.set_ylabel("Tariff Exposure ($B)", color=WHITE)
 ax.set_xticks(x)
@@ -293,20 +293,22 @@ bls_series = {
     "EIUIR400": ("Consumer Goods", GREEN),
 }
 
-# Use row index as x-axis (BLS period is annual-ish, no month granularity)
+# Real dates on the x-axis (period codes M01-M12, oldest first)
 fig, ax = plt.subplots(figsize=(13, 6))
 fig.patch.set_facecolor(DARK_BG)
 ax.set_facecolor(NAVY)
 
 for sid, (label, color) in bls_series.items():
-    sub = bls[bls["series_id"] == sid].reset_index(drop=True)
+    sub = bls[bls["series_id"] == sid].copy()
+    sub["date"] = pd.to_datetime(sub["date"])
+    sub = sub.set_index("date")
     ax.plot(sub.index, sub["value"], linewidth=2, color=color, label=f"{sid} - {label}")
     # Mark spikes
     spikes = sub[sub["spike"] == True]
     ax.scatter(spikes.index, spikes["value"], color=color, marker="^", s=60, zorder=5, alpha=0.7)
 
 ax.set_title("BLS Import Price Index by Category (2020-2025)\nTriangles indicate MoM spikes > 0.5%  |  Source: Bureau of Labor Statistics", color=WHITE)
-ax.set_xlabel("Observation Index", color=WHITE)
+ax.set_xlabel("Month", color=WHITE)
 ax.set_ylabel("Price Index (Base: 2000=100)", color=WHITE)
 ax.legend(facecolor=NAVY, edgecolor="#30363d", labelcolor=WHITE, fontsize=10)
 ax.grid(alpha=0.3)
@@ -331,6 +333,7 @@ hs10 = pd.read_csv("data/processed/hs10_with_risk.csv")
 cs2 = pd.read_csv("data/processed/country_summary.csv")
 
 tier_colors_map = {"Critical": RED, "High": AMBER, "Medium": BLUE, "Low": GREEN}
+LABEL_OFFSET = {"China": (-150, -22), "Mexico": (-125, 18), "Vietnam": (25, 30), "India": (110, -14)}
 
 fig, ax = plt.subplots(figsize=(10, 7))
 fig.patch.set_facecolor(DARK_BG)
@@ -344,11 +347,11 @@ for _, row in cs2.iterrows():
     exp = row["tariff_exposure_B"]
     risk = row["risk_score"]
 
-    ax.scatter(imp, exp, s=risk * 120, color=color, alpha=0.8, edgecolors="white", linewidths=1.5, zorder=5)
+    ax.scatter(imp, exp, s=max(risk, 0.5) * 220, color=color, alpha=0.8, edgecolors="white", linewidths=1.5, zorder=5)
     ax.annotate(
-        f"{country}\n${imp:.0f}B imports\n${exp:.1f}B exposure\nRisk: {risk}",
+        f"{country}\n${imp:.0f}B imports\n${exp:.1f}B exposure\nRisk score: {risk:.1f}",
         xy=(imp, exp),
-        xytext=(imp + 8, exp + 2),
+        xytext=(imp + LABEL_OFFSET.get(country, (8, 2))[0], exp + LABEL_OFFSET.get(country, (8, 2))[1]),
         color=WHITE,
         fontsize=9.5,
         fontweight="bold",
@@ -361,11 +364,8 @@ med_exp = cs2["tariff_exposure_B"].median()
 ax.axvline(med_imp, color=GRAY, linewidth=1, linestyle="--", alpha=0.5)
 ax.axhline(med_exp, color=GRAY, linewidth=1, linestyle="--", alpha=0.5)
 
-# Quadrant labels
-ax.text(med_imp * 0.1, med_exp * 1.4, "Low Volume\nHigh Risk", color=GRAY, fontsize=9, alpha=0.7)
-ax.text(med_imp * 1.3, med_exp * 1.4, "High Volume\nHigh Risk", color=RED, fontsize=9, alpha=0.8, fontweight="bold")
-ax.text(med_imp * 0.1, med_exp * 0.1, "Low Volume\nLow Risk", color=GREEN, fontsize=9, alpha=0.7)
-ax.text(med_imp * 1.3, med_exp * 0.1, "High Volume\nLow Risk", color=GRAY, fontsize=9, alpha=0.7)
+ax.set_xlim(0, cs2["import_value_B"].max() * 1.12)
+ax.set_ylim(0, cs2["tariff_exposure_B"].max() * 1.2)
 
 # Legend
 patches = [
@@ -377,7 +377,7 @@ patches = [
 ax.legend(handles=patches, title="Risk Tier", facecolor=NAVY, edgecolor="#30363d",
           labelcolor=WHITE, title_fontsize=9, fontsize=9, loc="lower right")
 
-ax.set_title("Risk Quadrant: Import Value vs Tariff Exposure by Country\nBubble size = risk score  |  Source: U.S. Census Bureau 2023", color=WHITE)
+ax.set_title("Import Value vs April 2026 Tariff Exposure by Country\nBubble size = risk score (rate level + rise since Jan 2025)  |  Census 2023, HTS 2026 Rev 5", color=WHITE)
 ax.set_xlabel("Total Import Value ($B)", color=WHITE)
 ax.set_ylabel("Total Tariff Exposure ($B)", color=WHITE)
 ax.grid(alpha=0.3)

@@ -1,5 +1,5 @@
-country_clean,total_import_value_usd,total_tariff_exposure_usd,product_count,avg_tariff_rate_pct,risk_score,risk_tier,effective_tariff_rate_pct,import_value_B,tariff_exposure_B
-Mexico,472907368135,3004787865.6,10245,1.8404099560761347,2.8,Low,0.6354,472.907,3.005
-China,427246582836,109223776150.56999,14363,26.58664624382093,9.2,Critical,25.5646,427.247,109.224
-Vietnam,114408343727,52627838114.42,6887,46.0,6.8,High,46.0,114.408,52.628
-India,83557090891,21724843631.66,10832,26.0,4.5,Medium,26.0,83.557,21.725
+country_clean,total_import_value_usd,total_tariff_exposure_usd,exposure_jan2025_usd,product_count,risk_score,risk_tier,effective_tariff_rate_pct,effective_rate_jan2025_pct,import_value_B,tariff_exposure_B,exposure_jan2025_B,mfn_B,s301_B,s232_B,fentanyl_B,reciprocal_B
+Mexico,472907368135,37845481491.95,0.0,10245,1.6,Low,8.0,0.0,472.907,37.845,0.0,0.0,0.0,37.845,0.0,0.0
+China,427246582836,137833025825.84,51787974077.18,14363,5.0,High,32.26,12.12,427.247,137.833,51.788,10.399,44.94,17.486,41.738,23.269
+Vietnam,114408343727,21917917171.35,4554714454.45,6887,3.43,Medium,19.16,3.98,114.408,21.918,4.555,4.398,0.0,3.602,0.0,13.918
+India,83557090891,16807656522.58,2103880635.65,10832,3.76,Medium,20.12,2.52,83.557,16.808,2.104,1.903,0.0,3.714,0.0,11.191

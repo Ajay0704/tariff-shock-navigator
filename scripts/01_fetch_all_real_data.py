@@ -6,40 +6,13 @@ import json
 
 os.makedirs("data/raw", exist_ok=True)
 
-# ═══════════════════════════════════════════════
-# SOURCE 1: USITC HTS 2025 — DIRECT CSV DOWNLOAD
-# 35,000+ rows of real tariff rates
-# URL confirmed working from data.gov catalog
-# ═══════════════════════════════════════════════
-print("=" * 60)
-print("SOURCE 1: USITC HTS 2025 Basic Edition")
-print("=" * 60)
-
-hts_url = (
-    "https://www.usitc.gov/sites/default/files"
-    "/tata/hts/hts_2025_basic_edition_csv.csv"
-)
-print(f"Downloading: {hts_url}")
-r = requests.get(
-    hts_url, timeout=60,
-    headers={"User-Agent": "Mozilla/5.0"}
-)
-print(f"Status: {r.status_code}")
-print(f"Size: {len(r.content)/1024/1024:.1f} MB")
-
-if r.status_code == 200 and len(r.content) > 100000:
-    with open("data/raw/hts_2025.csv", "wb") as f:
-        f.write(r.content)
-    hts_df = pd.read_csv(
-        "data/raw/hts_2025.csv",
-        encoding="latin1",
-        low_memory=False
-    )
-    print(f"Rows: {len(hts_df):,}")
-    print(f"Columns: {hts_df.columns.tolist()}")
-    print(f"Sample:\n{hts_df.head(3).to_string()}")
-else:
-    print(f"FAILED: {r.text[:200]}")
+# Tariff rates come from the official HTS in scripts/00_fetch_hts.py (HTS 2026 Rev 5), not from this script.
+# The Census API now requires a free key (api.census.gov/data/key_signup.html): set CENSUS_API_KEY.
+CENSUS_KEY = os.environ.get("CENSUS_API_KEY", "")
+if not CENSUS_KEY:
+    raise SystemExit("Set CENSUS_API_KEY (free key from api.census.gov/data/key_signup.html) to re-pull Census data. "
+                     "The 2023 pulls are already saved in data/raw/.")
+KEY = f"&key={CENSUS_KEY}"
 
 # ═══════════════════════════════════════════════
 # SOURCE 2: CENSUS HS10 — PRODUCT-LEVEL IMPORTS
@@ -67,7 +40,7 @@ for cty_code, cty_name in countries.items():
         "GEN_VAL_YR,GEN_VAL_MO,CTY_NAME,CTY_CODE"
         "&YEAR=2023&MONTH=12"
         f"&CTY_CODE={cty_code}"
-        "&COMM_LVL=HS10"
+        "&COMM_LVL=HS10" + KEY
     )
     try:
         r = requests.get(url, timeout=120)
@@ -117,7 +90,7 @@ else:
             "GEN_VAL_YR,GEN_VAL_MO,CTY_NAME,CTY_CODE"
             "&YEAR=2023&MONTH=12"
             f"&CTY_CODE={cty_code}"
-            "&COMM_LVL=HS6"
+            "&COMM_LVL=HS6" + KEY
         )
         r = requests.get(url, timeout=60)
         if r.status_code == 200:
@@ -166,7 +139,7 @@ for cty_code, cty_name in countries.items():
             "GEN_VAL_YR,GEN_VAL_MO,CTY_NAME,CTY_CODE"
             f"&YEAR=2023&MONTH={month}"
             f"&CTY_CODE={cty_code}"
-            "&COMM_LVL=HS4"
+            "&COMM_LVL=HS4" + KEY
         )
         try:
             r = requests.get(url, timeout=30)

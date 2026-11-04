@@ -3,14 +3,14 @@
 
 **Version:** 1.0
 **Date:** March 2026
-**Author:** Arunachalam Thirumurthi (Operations Analyst)
+**Author:** Ajay Karthick
 **Status:** Final
 
 ---
 
 ## 1. Business Context
 
-U.S. importers face unprecedented tariff volatility. Section 301 tariffs on Chinese goods (25%-37.5%), a 46% tariff on Vietnamese imports (April 2025 executive order), and ongoing USMCA renegotiation pressure from Mexico create significant cost uncertainty for supply chain and procurement teams.
+U.S. importers face unprecedented tariff volatility. Section 301 tariffs on Chinese goods (7.5% to 100% by product), the IEEPA fentanyl and reciprocal tariffs introduced in 2025 (Vietnam's announced 46% was suspended a week later and replaced by 20% from August 2025), and Section 232 duties on metals and vehicles create significant cost uncertainty for supply chain and procurement teams.
 
 In 2023, the U.S. imported $1,098 billion in goods from China, Vietnam, India, and Mexico combined. Under current tariff schedules, the annual tariff exposure on those imports is estimated at $186.58 billion - an effective burden of 16.99% on total import value.
 
@@ -28,7 +28,7 @@ Operations teams currently lack a centralized, data-driven tool to:
 |----|-----------|
 | OBJ-01 | Ingest real Census, BLS, and Federal Register data at HS10 granularity |
 | OBJ-02 | Compute tariff exposure and composite risk scores for 42,327 product lines |
-| OBJ-03 | Model 3 tariff scenarios: baseline, +25% escalation, -10% relief |
+| OBJ-03 | Compare tariffs at January 1, 2025 rates with April 15, 2026 rates (HTS 2026 Rev 5) |
 | OBJ-04 | Identify highest-risk HS chapters and source countries |
 | OBJ-05 | Provide exec-ready briefing auto-generated from live data |
 | OBJ-06 | Surface BLS price index spikes as early warning signals |
@@ -64,7 +64,7 @@ Operations teams currently lack a centralized, data-driven tool to:
 | FR-02 | System shall assign USTR tariff rates to each HS10-country combination | Must Have |
 | FR-03 | System shall compute tariff_exposure_usd = import_value * tariff_rate | Must Have |
 | FR-04 | System shall generate risk scores on 0-10 scale blending country and rate factors | Must Have |
-| FR-05 | System shall model baseline, escalation, and relief scenarios | Must Have |
+| FR-05 | System shall compute each line's rate at January 1, 2025 and April 15, 2026, layer by layer, from the official tariff schedule | Must Have |
 | FR-06 | System shall aggregate to monthly, country, and chapter summaries | Must Have |
 | FR-07 | System shall run 8 DuckDB analytical queries and export results | Should Have |
 | FR-08 | System shall generate 6 publication-quality charts from real data | Should Have |
@@ -102,7 +102,7 @@ Operations teams currently lack a centralized, data-driven tool to:
 
 | Role | Name / Group | Interest |
 |------|-------------|---------|
-| Operations Analyst | Arunachalam Thirumurthi | Primary builder and analyst |
+| Analyst | Ajay Karthick | Primary builder and analyst |
 | Supply Chain Leadership | TBD | Scenario and risk outputs |
 | Finance/FP&A | TBD | Exposure quantification |
 | Procurement | TBD | Product-level sourcing decisions |
@@ -123,8 +123,8 @@ Operations teams currently lack a centralized, data-driven tool to:
 
 ## 9. Assumptions and Constraints
 
-- Tariff rates are as published by USTR as of April 2025; actual rates may differ post-negotiation
+- Tariff rates are from HTS 2026 Revision 5 (in force April 3-21, 2026); see README for what the model does not cover
 - Census API data reflects reported imports; actual duties paid may differ due to exemptions
 - BLS series EIUIR200 and EIUINS returned 0 data points and are excluded
-- Vietnam 46% rate is from April 2025 executive order; subject to change
-- Mexico default rate is 0.0% (USMCA), with specific HS chapter exceptions (72, 73, 76)
+- Vietnam 20% and India 25% reciprocal rates are from the August 2025 headings 9903.02.69 and 9903.02.26
+- Mexico: every good assumed to claim USMCA; Section 232 metals and vehicle duties still apply

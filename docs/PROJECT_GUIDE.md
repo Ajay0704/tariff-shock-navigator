@@ -1,8 +1,15 @@
 # Tariff Shock Navigator: Complete A-to-Z Project Guide
 
-**Author:** Arunachalam Thirumurthi (Ajay)
+> **Historical document (version 1, March 2026).** The numbers and method below are superseded. Version 1 used
+> hand-typed tariff rates (Vietnam 46% and India 26% were the April 2, 2025 rates, suspended from April 10, 2025),
+> hand-typed risk scores, +25% / -10% multiplier scenarios and a BLS month-ordering bug. For the current model
+> (HTS 2026 Rev 5 rates as of April 15, 2026: $214.4B on 2023 imports, vs $58.4B at January 2025 rates) see the
+> [README](../README.md) and [AUDIT.md](AUDIT.md).
+
+
+**Author:** Ajay Karthick
 **Program:** MSBA, Northeastern University (Dec 2025)
-**Role:** Operations Analyst | STEM OPT | Boston, MA
+**Role:** Business Analyst | STEM OPT | Boston, MA
 **Repo:** https://github.com/Ajay0704/tariff-shock-navigator
 **Last Updated:** March 2026
 

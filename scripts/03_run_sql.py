@@ -3,7 +3,7 @@ Script: 03_run_sql.py
 Purpose: Run 8 analytical DuckDB SQL queries on processed trade data.
          Print full output of every query. Save results to outputs/.
 Inputs:  data/processed/*.csv
-Outputs: outputs/q1_country_exposure.csv  through  outputs/q8_escalation_delta.csv
+Outputs: outputs/q1_country_exposure.csv  through  outputs/q8_change_since_jan2025.csv
          outputs/sql_results_summary.txt
 """
 
@@ -22,7 +22,7 @@ print(f"DuckDB version: {duckdb.__version__}")
 print()
 
 # Change working directory context for relative paths in SQL
-os.chdir("/home/user/workspace/tariff-shock-navigator")
+os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # run from the repo root
 
 # ----------------------------------------------------------------
 # Define all 8 queries
@@ -135,32 +135,32 @@ queries = {
             LIMIT 20
         """
     },
-    "q8_escalation_delta": {
-        "title": "Q8: Escalation Scenario - Incremental Exposure vs Baseline",
+    "q8_change_since_jan2025": {
+        "title": "Q8: Change since January 2025 Scenario - Incremental Exposure vs Baseline",
         "sql": """
             SELECT
                 country_clean AS country,
-                ROUND(SUM(CASE WHEN scenario = 'escalation'
-                    THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3) AS escalation_B,
-                ROUND(SUM(CASE WHEN scenario = 'baseline'
-                    THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3) AS baseline_B,
+                ROUND(SUM(CASE WHEN scenario = 'apr2026'
+                    THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3) AS apr2026_B,
+                ROUND(SUM(CASE WHEN scenario = 'jan2025'
+                    THEN adjusted_tariff_exposure_usd ELSE 0 END) / 1e9, 3) AS jan2025_B,
                 ROUND(
-                    (SUM(CASE WHEN scenario = 'escalation'
+                    (SUM(CASE WHEN scenario = 'apr2026'
                         THEN adjusted_tariff_exposure_usd ELSE 0 END)
-                    - SUM(CASE WHEN scenario = 'baseline'
+                    - SUM(CASE WHEN scenario = 'jan2025'
                         THEN adjusted_tariff_exposure_usd ELSE 0 END)) / 1e9, 3
                 ) AS incremental_exposure_B,
                 ROUND(
-                    (SUM(CASE WHEN scenario = 'escalation'
+                    (SUM(CASE WHEN scenario = 'apr2026'
                         THEN adjusted_tariff_exposure_usd ELSE 0 END)
-                    - SUM(CASE WHEN scenario = 'baseline'
+                    - SUM(CASE WHEN scenario = 'jan2025'
                         THEN adjusted_tariff_exposure_usd ELSE 0 END))
-                    / NULLIF(SUM(CASE WHEN scenario = 'baseline'
+                    / NULLIF(SUM(CASE WHEN scenario = 'jan2025'
                         THEN adjusted_tariff_exposure_usd ELSE 0 END), 0)
                     * 100, 2
                 ) AS pct_increase
             FROM read_csv_auto('data/processed/scenario_results.csv')
-            WHERE scenario IN ('baseline', 'escalation')
+            WHERE scenario IN ('jan2025', 'apr2026')
             GROUP BY country_clean
             ORDER BY incremental_exposure_B DESC
         """

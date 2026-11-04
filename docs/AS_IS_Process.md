@@ -3,7 +3,7 @@
 
 **Version:** 1.0
 **Date:** March 2026
-**Author:** Arunachalam Thirumurthi (Operations Analyst)
+**Author:** Ajay Karthick
 
 ---
 
@@ -55,9 +55,9 @@ Step 8: Distribute via email
 |---|-----------|----------------|
 | P-01 | Manual Census download - no API | Analyst time: 4-6 hours per analysis cycle |
 | P-02 | No HS10-level granularity | Misses product-specific exposure ($186.58B total not visible) |
-| P-03 | USTR tariff rate lookup is manual PDF search | Rate errors common; Vietnam 46% rate often missed |
-| P-04 | No scenario modeling | Cannot quantify escalation risk ($46.65B gap unknown) |
-| P-05 | BLS data not integrated | Import price spikes (125 events, 2020-2025) not flagged |
+| P-03 | USTR tariff rate lookup is manual PDF search | Rate errors common; rates change often (Vietnam: 46% announced, suspended, then 20%) |
+| P-04 | No scenario modeling | Cannot quantify how much exposure changed ($58.4B at Jan 2025 rates vs $214.4B at Apr 2026 rates) |
+| P-05 | BLS data not integrated | Import price spikes (114 events, 2020-2025) not flagged |
 | P-06 | Federal Register not monitored | Policy signals (100 documents in 2023-2026) go untracked |
 | P-07 | Excel-only analysis | Handles 42,327 rows slowly; 126,981 scenario rows infeasible |
 | P-08 | No risk scoring | Critical vs Low tier distinctions not quantified |
